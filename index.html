@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Sphere-map proxy lab</title>
+<meta name="claude:search" content="A three.js test bench for 3D model impostors. Drop in a GLB, OBJ, FBX, STL or PLY model and it bakes an equirectangular colour map with depth in the alpha channel, then rebuilds the model from that one image on a displaced billboard. It can store several surfaces per ray. Compare original and proxy side by side, change grid density and map size, and download the map as a PNG. White and black interface with red accents.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@100..112,400..800&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0e0e0e);--ink:light-dark(#0b0b0b,#f4f4f4);--dim:light-dark(#5c5c5c,#a5a5a5);--line:light-dark(#d4d4d4,#333);--view:light-dark(#dedede,#1d1d1d);--red:light-dark(#d9002a,#ff3b57);--on:light-dark(#fff,#0e0e0e)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 Archivo,Helvetica,Arial,sans-serif;display:grid;grid-template-columns:minmax(0,1fr) 340px;overflow:hidden}
+h1{font-size:26px;line-height:1.05;font-weight:800;font-stretch:112%;margin:0 0 6px}
+h2{font-size:15px;font-weight:700;margin:0 0 10px;padding-top:10px;border-top:3px solid var(--ink)}
+p{margin:0 0 10px;color:var(--dim)}
+button,select,.btn{font:inherit;font-weight:600;color:var(--ink);background:var(--bg);border:1px solid var(--ink);border-radius:0;min-height:40px;padding:0 12px;cursor:pointer}
+button:hover:not(:disabled){background:var(--ink);color:var(--bg)}
+button:disabled{opacity:.35;cursor:default}
+button[aria-pressed=true]{background:var(--red);border-color:var(--red);color:var(--on)}
+:focus-visible{outline:3px solid var(--red);outline-offset:2px}
+select{width:100%}input[type=range]{width:100%;accent-color:var(--red);height:24px;margin:0;display:block}
+input[type=checkbox]{width:18px;height:18px;accent-color:var(--red);margin:0;flex:none}
+[hidden]{display:none!important}
+@media(max-width:680px){body{grid-template:46vh minmax(0,1fr)/minmax(0,1fr)}button,select{min-height:44px}select{font-size:16px}}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style></head><body>
+<style>
+#stage{position:relative;background:var(--view);overflow:hidden}
+#c{position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:none;outline-offset:-3px}
+#stats{position:absolute;left:16px;top:14px;margin:0;display:grid;grid-template-columns:auto auto;gap:0 14px;font-variant-numeric:tabular-nums;pointer-events:none}
+#stats dt{color:var(--dim)}#stats dd{margin:0;font-weight:700;text-align:right}
+.half{position:absolute;bottom:14px;font-weight:700;font-size:16px;pointer-events:none}
+#hint{position:absolute;right:16px;top:14px;color:var(--dim);text-align:right;pointer-events:none;max-width:45%}
+#split{position:absolute;left:50%;top:0;bottom:0;width:1px;background:var(--ink)}
+#note{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);background:var(--ink);color:var(--bg);padding:12px 18px;font-weight:600;max-width:80%;text-align:center}
+#stage.drag::after{content:"Drop a model or a saved map";position:absolute;inset:12px;border:4px solid var(--red);display:grid;place-items:center;font-size:28px;font-weight:800;background:color-mix(in srgb,var(--view) 85%,transparent)}
+</style>
+<main id="stage">
+<canvas id="c" tabindex="0" aria-label="3D view of the model and its proxy"></canvas>
+<div id="split" hidden></div>
+<dl id="stats"><dt>Frames per second</dt><dd id="s-fps">–</dd><dt>Vertices drawn</dt><dd id="s-v">–</dd><dt>Triangles drawn</dt><dd id="s-t">–</dd><dt>Proxy grid</dt><dd id="s-g">–</dd></dl>
+<div id="hint"></div>
+<div class="half" id="h-l" style="left:16px">Original</div><div class="half" id="h-r" style="right:16px">Proxy</div>
+<div id="note" role="status">Loading three.js</div>
+</main>
+<style>
+#panel{overflow-y:auto;padding:18px;border-left:1px solid var(--line)}
+section{margin-bottom:22px}
+.seg{display:flex;margin-bottom:12px}.seg button{flex:1;padding:0 6px}.seg button+button{border-left:0}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:10px}
+.r{display:block;margin-bottom:10px}.r span{display:flex;justify-content:space-between;gap:8px}.r output{font-weight:700;font-variant-numeric:tabular-nums}
+.k{display:flex;gap:10px;align-items:center;min-height:32px;cursor:pointer}
+.r small,.k small{color:var(--dim);font-size:13px;display:block}
+#map{width:100%;aspect-ratio:2;display:block;background:repeating-conic-gradient(var(--line) 0 25%,var(--bg) 0 50%) 0/16px 16px;margin-bottom:10px}
+.bar{margin-bottom:8px}.bar div{display:flex;justify-content:space-between}.bar b{font-variant-numeric:tabular-nums}.bar i{display:block;height:12px;background:var(--ink);min-width:2px}.bar.m i{background:var(--red)}
+#seen{font-size:40px;font-weight:800;font-stretch:112%;line-height:1}
+@media(max-width:680px){#panel{border:0;border-top:3px solid var(--ink)}#hint{display:none}}
+</style>
+<aside id="panel">
+<section><h1>Sphere-map proxy lab</h1><p>One image holds colour and depth along rays aimed at the model’s centre. The billboard rebuilds the model from it.</p>
+<label class="r">Sample<select id="sample"><option value="car">Car: solid, with some overhangs</option><option value="boulder">Boulder: best case</option><option value="knot">Torus knot: overlapping surfaces</option><option value="chair">Chair: worst case</option><option value="" hidden>Your file</option></select></label>
+<button id="open" style="width:100%">Open model or map</button><input type="file" id="file" multiple hidden>
+<p style="margin-top:8px">Or drop files anywhere: GLB, GLTF with its folder, OBJ, FBX, STL, PLY, or a saved map.</p></section>
+<section><h2>View</h2>
+<div class="seg" id="view"><button data-v="orig">Original</button><button data-v="proxy">Proxy</button><button data-v="split">Side by side</button></div>
+<label class="r"><span>Fade time<output></output></span><input type="range" id="fade" min="0" max="3" step=".1" value=".6"></label>
+<div class="seg" id="cam"><button data-v="orbit">Orbit</button><button data-v="fly">Fly</button></div>
+<label class="k"><input type="checkbox" id="spin" checked>Turntable</label>
+<label class="r">Copies in the scene<select id="copies"><option>1</option><option>9</option><option>49</option><option>225</option></select></label></section>
+<section><h2>Proxy</h2>
+<label class="r"><span>Subdivisions<output></output></span><input type="range" id="grid" min="8" max="512" step="8" value="256"></label>
+<label class="k"><input type="checkbox" id="auto" checked>Fewer subdivisions with distance</label>
+<label class="r" style="margin-top:6px"><span>Placement<output></output></span><input type="range" id="place" min="0" max="1" step=".01" value="1"><small>0% pushes the flat quad toward the camera only. 100% moves each vertex to the point its ray hit.</small></label>
+<label class="r"><span>Wrap around the back<output></output></span><input type="range" id="wrap" min="90" max="180" step="1" value="160"></label>
+<label class="r"><span>Cut stretched skin<output></output></span><input type="range" id="tear" min="0" max="1" step=".01" value=".7"><small>Higher removes more of the webbing between near and far surfaces, and opens more holes.</small></label>
+<label class="k"><input type="checkbox" id="wire">Wireframe</label>
+<label class="k"><input type="checkbox" id="freeze">Freeze the billboard, then look behind it</label></section>
+<section><h2>Map</h2>
+<canvas id="map" width="680" height="340" aria-label="Preview of the baked map"></canvas>
+<div class="seg" id="chan"><button data-v="rgb">Colour</button><button data-v="a">Depth</button></div>
+<div class="seg" id="mode"><button data-v="px">Choose width</button><button data-v="pct">Share of model size</button></div>
+<label class="r" id="r-px">Map width<select id="width"><option>128</option><option>256</option><option>512</option><option selected>1024</option><option>2048</option><option>4096</option></select></label>
+<label class="r" id="r-pct" hidden><span>Target file size<output></output></span><input type="range" id="pct" min="1" max="100" step="1" value="10"></label>
+<label class="r">Surfaces kept per ray<select id="layers"><option value="1">1, outermost only</option><option value="2">2</option><option value="3" selected>3</option><option value="4">4</option></select><small>More layers recover surfaces hidden behind others. Each adds another map and another grid to draw.</small></label>
+<div>Rays aim at</div><div class="seg" id="centre"><button data-v="box">Middle of model</button><button data-v="best">Best point found</button></div>
+<label class="r"><span>Raise or lower that point<output></output></span><input type="range" id="aim" min="-.9" max=".9" step=".05" value="0"></label>
+<button id="save" style="width:100%">Download map</button></section>
+<section><h2>Result</h2>
+<div class="bar"><div><span id="f-n">Model file</span><b id="f-o">–</b></div><i id="b-o"></i></div>
+<div class="bar m"><div><span id="f-m">Map PNG</span><b id="f-p">–</b></div><i id="b-p"></i></div>
+<p id="f-r"></p>
+<div id="seen">–</div><p>of the surface you can see from outside is stored in the map. The rest is hidden behind other surfaces along its rays.</p></section>
+</aside>
+<script type="module" src="./src/app.js"></script>
+</body></html>
