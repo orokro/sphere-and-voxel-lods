@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Progressive voxel lab</title>
+<meta name="claude:search" content="A three.js demo of progressive 3D model loading with a sparse voxel octree. Drop in a GLB, OBJ, FBX, STL or PLY model; it is packed into one small file that sharpens as it downloads, and drawn as smooth surface splats or as blocky cubes. Set the connection speed, scrub through the download, compare with the original and save the packed file. White and black interface with red accents.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@100..112,400..800&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0e0e0e);--ink:light-dark(#0b0b0b,#f4f4f4);--dim:light-dark(#5c5c5c,#a5a5a5);--line:light-dark(#d4d4d4,#333);--view:light-dark(#dedede,#1d1d1d);--red:light-dark(#d9002a,#ff3b57);--on:light-dark(#fff,#0e0e0e)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 Archivo,Helvetica,Arial,sans-serif;display:grid;grid-template-columns:minmax(0,1fr) 340px;overflow:hidden}
+h1{font-size:26px;line-height:1.05;font-weight:800;font-stretch:112%;margin:0 0 6px}
+h2{font-size:15px;font-weight:700;margin:0 0 10px;padding-top:10px;border-top:3px solid var(--ink)}
+p{margin:0 0 10px;color:var(--dim)}
+button,select,.btn{font:inherit;font-weight:600;color:var(--ink);background:var(--bg);border:1px solid var(--ink);border-radius:0;min-height:40px;padding:0 12px;cursor:pointer}
+button:hover:not(:disabled){background:var(--ink);color:var(--bg)}
+button:disabled{opacity:.35;cursor:default}
+button[aria-pressed=true]{background:var(--red);border-color:var(--red);color:var(--on)}
+:focus-visible{outline:3px solid var(--red);outline-offset:2px}
+select{width:100%}input[type=range]{width:100%;accent-color:var(--red);height:24px;margin:0;display:block}
+input[type=checkbox]{width:18px;height:18px;accent-color:var(--red);margin:0;flex:none}
+[hidden]{display:none!important}
+@media(max-width:680px){body{grid-template:46vh minmax(0,1fr)/minmax(0,1fr)}button,select{min-height:44px}select{font-size:16px}}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style></head><body>
+<style>
+#stage{position:relative;background:var(--view);overflow:hidden}
+#c{position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:none;outline-offset:-3px}
+#stats{position:absolute;left:16px;top:14px;margin:0;display:grid;grid-template-columns:auto auto;gap:0 14px;font-variant-numeric:tabular-nums;pointer-events:none}
+#stats dt{color:var(--dim)}#stats dd{margin:0;font-weight:700;text-align:right}
+#note{position:absolute;left:50%;top:42%;transform:translate(-50%,-50%);background:var(--ink);color:var(--bg);padding:12px 18px;font-weight:600;max-width:80%;text-align:center}
+#load{position:absolute;left:16px;right:16px;bottom:14px;display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:12px;align-items:center;background:var(--bg);padding:8px 12px}
+#got{font-weight:700;font-variant-numeric:tabular-nums;min-width:128px;text-align:right}
+#play{min-width:104px}
+#stage.drag::after{content:"Drop a model or a .vxl file";position:absolute;inset:12px;border:4px solid var(--red);display:grid;place-items:center;font-size:28px;font-weight:800;background:color-mix(in srgb,var(--view) 85%,transparent)}
+@media(max-width:680px){#load{grid-template-columns:auto minmax(0,1fr);gap:4px 12px}#at{grid-column:1/3;grid-row:2}}
+</style>
+<main id="stage">
+<canvas id="c" tabindex="0" aria-label="3D view of the model as it loads"></canvas>
+<dl id="stats"><dt>Frames per second</dt><dd id="s-fps">–</dd><dt id="s-k">Points drawn</dt><dd id="s-n">–</dd><dt>Detail</dt><dd id="s-l">–</dd></dl>
+<div id="note" role="status">Loading three.js</div>
+<div id="load"><button id="play">Pause</button><input type="range" id="at" min="0" max="1000" value="0" aria-label="How much of the file has arrived"><span id="got">–</span></div>
+</main>
+<style>
+#panel{overflow-y:auto;padding:18px;border-left:1px solid var(--line)}
+section{margin-bottom:22px}
+.seg{display:flex;margin-bottom:12px}.seg button{flex:1;padding:0 6px}.seg button+button{border-left:0}
+.r{display:block;margin-bottom:10px}.r span{display:flex;justify-content:space-between;gap:8px}.r output{font-weight:700;font-variant-numeric:tabular-nums}
+.k{display:flex;gap:10px;align-items:center;min-height:32px;cursor:pointer}
+.r small{color:var(--dim);font-size:13px;display:block}
+#levels{margin-bottom:10px;font-variant-numeric:tabular-nums}
+#levels>div{display:grid;grid-template-columns:34px minmax(0,1fr) 66px;gap:10px;align-items:center;min-height:24px;opacity:.4}
+#levels>.in{opacity:1}#levels b{text-align:right}
+#levels i{display:flex;height:12px;background:var(--red)}#levels u{background:var(--ink)}
+.bar{margin-bottom:8px}.bar div{display:flex;justify-content:space-between}.bar b{font-variant-numeric:tabular-nums}.bar i{display:block;height:12px;background:var(--ink);min-width:2px}.bar.m i{background:var(--red)}
+.key{display:inline-block;width:11px;height:11px;background:var(--ink)}.key.c{background:var(--red)}
+@media(max-width:680px){#panel{border:0;border-top:3px solid var(--ink)}}
+</style>
+<aside id="panel">
+<section><h1>Progressive voxel lab</h1><p>A model packed so that the first few bytes already show all of it, and every byte after that sharpens it.</p>
+<label class="r">Sample<select id="sample"><option value="car">Car</option><option value="boulder">Boulder</option><option value="knot">Torus knot</option><option value="chair">Chair</option><option value="" hidden>Your file</option></select></label>
+<button id="open" style="width:100%">Open model or voxel file</button><input type="file" id="file" multiple hidden>
+<p style="margin-top:8px">Or drop files anywhere: GLB, GLTF with its folder, OBJ, FBX, STL, PLY, or a saved .vxl file.</p></section>
+<section><h2>View</h2>
+<div class="seg" id="view"><button data-v="splats">Splats</button><button data-v="cubes">Cubes</button><button data-v="original">Original</button></div>
+<label class="r"><span>Connection speed<output></output></span><input type="range" id="speed" min="0" max="3.5" step=".05" value="1.2"></label>
+<label class="k"><input type="checkbox" id="spin" checked>Turntable</label></section>
+<section><h2>Bytes needed for each detail level</h2>
+<div id="levels"></div>
+<p><i class="key"></i> Shape &nbsp; <i class="key c"></i> Colour. Rows show voxels per side and the running total.</p></section>
+<section><h2>Packing</h2>
+<label class="r">Finest detail<select id="depth"><option value="6">64 per side</option><option value="7">128 per side</option><option value="8" selected>256 per side</option><option value="9">512 per side</option></select></label>
+<label class="r"><span>Colour steps<output></output></span><input type="range" id="step" min="3" max="24" step="1" value="10"><small>Coarser steps make a smaller file with less exact colours.</small></label>
+<div class="bar"><div><span id="f-n">Model file</span><b id="f-o">–</b></div><i id="b-o"></i></div>
+<div class="bar m"><div><span>Voxel file</span><b id="f-p">–</b></div><i id="b-p"></i></div>
+<p id="times"></p>
+<button id="save" style="width:100%">Download voxel file</button></section>
+<section><h2>Splats</h2>
+<label class="r"><span>Size<output></output></span><input type="range" id="radius" min=".5" max="1.6" step=".05" value="1"></label>
+<label class="r"><span>Softness<output></output></span><input type="range" id="soft" min=".3" max="1.5" step=".05" value="1"></label>
+<label class="k"><input type="checkbox" id="fine" checked>Smooth outline</label>
+<label class="k"><input type="checkbox" id="fit" checked>Skip detail smaller than a pixel</label>
+<label class="k"><input type="checkbox" id="flat">Colour only, no lighting</label></section>
+</aside>
+<script type="module" src="./src/voxels/app.js"></script>
+</body></html>

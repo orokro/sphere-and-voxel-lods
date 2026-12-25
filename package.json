@@ -6,6 +6,7 @@
 	"description": "Test bench for 3D model proxies rebuilt from a spherical colour and depth map",
 	"scripts": {
 		"dev": "vite",
+		"voxels": "vite --open /voxels.html",
 		"build": "vite build",
 		"preview": "vite preview"
 	},

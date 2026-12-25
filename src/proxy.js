@@ -3,6 +3,7 @@
  * Rebuilds a model from its sphere map on a camera-facing, displaced grid.
  */
 import * as THREE from 'three';
+import { patchMaterial, patchGrid, loadPatches } from './patches.js';
 
 /** Screen-door noise, shared with the original's materials so a fade is an exact swap. */
 export const DITHER = 'float ign(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }';
@@ -13,7 +14,7 @@ export const DITHER = 'float ign(vec2 p) { return fract(52.9829189 * fract(dot(p
  * @param {Float32Array} v interleaved values, n channels each
  * @param {Float32Array} k weight per texel, 0 = empty
  */
-function fill(v, k, w, h, n) {
+export function fill(v, k, w, h, n) {
 	if (w <= 1 && h <= 1) return;
 	const W = Math.max(1, (w + 1) >> 1), H = Math.max(1, (h + 1) >> 1), V = new Float32Array(W * H * n), K = new Float32Array(W * H);
 	for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
@@ -34,14 +35,14 @@ function fill(v, k, w, h, n) {
 }
 
 /** Average depth with neighbours that differ by one step at most: hides 8-bit terraces. */
-function deband(r, a, w, h, step) {
+export function deband(r, a, w, h, step, wrap = true) {
 	const out = new Float32Array(r.length);
 	for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
 		const i = y * w + x;
 		let s = r[i], n = 1;
 		if (a[i]) for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) {
 			const yy = y + dy;
-			if (yy < 0 || yy >= h) continue;
+			if (yy < 0 || yy >= h || (!wrap && (x + dx < 0 || x + dx >= w))) continue;
 			const j = yy * w + (x + dx + w) % w;
 			if (a[j] && Math.abs(r[j] - r[i]) <= step * 1.5) { s += r[j]; n++; }
 		}
@@ -53,7 +54,7 @@ function deband(r, a, w, h, step) {
 /** Uniforms shared by all layers and copies. */
 export const uniforms = {
 	uR: { value: 1 }, uWrap: { value: 2.8 }, uPlace: { value: 1 },
-	uTear: { value: 0.1 }, uCam: { value: new THREE.Vector3() }, uRight: { value: new THREE.Vector3(1, 0, 0) }, uFade: { value: 1 },
+	uTear: { value: 0.1 }, uCam: { value: new THREE.Vector3() }, uRight: { value: new THREE.Vector3(1, 0, 0) }, uFade: { value: 1 }, uTint: { value: 0 },
 };
 
 /** Materials for the current map, outermost layer first. */
@@ -158,14 +159,22 @@ function layerTextures(px, w, h, rMin, rMax) {
 }
 
 /** Load a decoded map: one material per layer. */
-export function setMap({ px, w, h, layers, rMin, rMax }) {
+export function setMap(map) {
+	const { px, w, h, layers, rMin, rMax } = map;
 	for (const m of materials) {
 		m.uniforms.uColor.value.dispose();
 		m.uniforms.uDepth.value.dispose();
 		m.dispose();
 	}
+	loadPatches(null);
 	const n = w * h * 4;
 	materials.length = 0;
+	if (map.parts) {
+		const tex = loadPatches(map);
+		materials.push(patchMaterial(uniforms, tex));
+		uniforms.uR.value = tex.radius;
+		return;
+	}
 	for (let i = 0; i < layers; i++) materials.push(layerMaterial(...layerTextures(px.subarray(i * n, i * n + n), w, h, rMin, rMax)));
 	uniforms.uR.value = rMax;
 	for (const g of grids.values()) g.boundingSphere.radius = rMax * 1.5;
@@ -174,8 +183,12 @@ export function setMap({ px, w, h, layers, rMin, rMax }) {
 /** Grid geometries by subdivision count. */
 const grids = new Map();
 
-/** @param {number} n quads per side */
+/**
+ * @param {number} n quads per side; for a many-part map, the side of a grid shared out among its parts
+ */
 export function grid(n) {
+	const patches = patchGrid(n);
+	if (patches) return patches;
 	if (!grids.has(n)) {
 		const g = new THREE.PlaneGeometry(2, 2, n, n), p = g.attributes.position;
 		// z is unused by the flat grid, so it carries a tolerance for coarse cells.

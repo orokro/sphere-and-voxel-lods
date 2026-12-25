@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <title>Sphere-map proxy lab</title>
-<meta name="claude:search" content="A three.js test bench for 3D model impostors. Drop in a GLB, OBJ, FBX, STL or PLY model and it bakes an equirectangular colour map with depth in the alpha channel, then rebuilds the model from that one image on a displaced billboard. It can store several surfaces per ray. Compare original and proxy side by side, change grid density and map size, and download the map as a PNG. White and black interface with red accents.">
+<meta name="claude:search" content="A three.js test bench for 3D model impostors. Drop in a GLB, OBJ, FBX, STL or PLY model and it bakes an equirectangular colour map with depth in the alpha channel, then rebuilds the model from that one image on a displaced billboard. A second mode splits the model into many parts, each with its own tile in one square atlas. Compare original and proxy side by side, change grid density and map size, and download the map as a PNG. White and black interface with red accents.">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@100..112,400..800&display=swap" rel="stylesheet">
 <style>
@@ -57,7 +57,7 @@ section{margin-bottom:22px}
 @media(max-width:680px){#panel{border:0;border-top:3px solid var(--ink)}#hint{display:none}}
 </style>
 <aside id="panel">
-<section><h1>Sphere-map proxy lab</h1><p>One image holds colour and depth along rays aimed at the model’s centre. The billboard rebuilds the model from it.</p>
+<section><h1>Sphere-map proxy lab</h1><p>One image holds the model’s colour and depth, seen along rays. Displaced grids rebuild the model from it.</p>
 <label class="r">Sample<select id="sample"><option value="car">Car: solid, with some overhangs</option><option value="boulder">Boulder: best case</option><option value="knot">Torus knot: overlapping surfaces</option><option value="chair">Chair: worst case</option><option value="" hidden>Your file</option></select></label>
 <button id="open" style="width:100%">Open model or map</button><input type="file" id="file" multiple hidden>
 <p style="margin-top:8px">Or drop files anywhere: GLB, GLTF with its folder, OBJ, FBX, STL, PLY, or a saved map.</p></section>
@@ -68,22 +68,26 @@ section{margin-bottom:22px}
 <label class="k"><input type="checkbox" id="spin" checked>Turntable</label>
 <label class="r">Copies in the scene<select id="copies"><option>1</option><option>9</option><option>49</option><option>225</option></select></label></section>
 <section><h2>Proxy</h2>
+<div class="seg" id="method"><button data-v="one">One centre</button><button data-v="parts">Many parts</button></div>
+<label class="r" data-for="parts"><span>Number of parts<output></output></span><input type="range" id="parts" min="1" max="128" step="1" value="48"></label>
+<label class="r" data-for="parts"><span>Group by facing direction<output></output></span><input type="range" id="facing" min="0" max="1" step=".05" value=".25"><small>Keeps the inside and outside of thin walls in separate parts.</small></label>
+<label class="k" data-for="parts"><input type="checkbox" id="tint">Tint each part</label>
 <label class="r"><span>Subdivisions<output></output></span><input type="range" id="grid" min="8" max="512" step="8" value="256"></label>
 <label class="k"><input type="checkbox" id="auto" checked>Fewer subdivisions with distance</label>
-<label class="r" style="margin-top:6px"><span>Placement<output></output></span><input type="range" id="place" min="0" max="1" step=".01" value="1"><small>0% pushes the flat quad toward the camera only. 100% moves each vertex to the point its ray hit.</small></label>
-<label class="r"><span>Wrap around the back<output></output></span><input type="range" id="wrap" min="90" max="180" step="1" value="180"></label>
+<label class="r" data-for="one" style="margin-top:6px"><span>Placement<output></output></span><input type="range" id="place" min="0" max="1" step=".01" value="1"><small>0% pushes the flat quad toward the camera only. 100% moves each vertex to the point its ray hit.</small></label>
+<label class="r" data-for="one"><span>Wrap around the back<output></output></span><input type="range" id="wrap" min="90" max="180" step="1" value="180"></label>
 <label class="r"><span>Cut stretched skin<output></output></span><input type="range" id="tear" min="0" max="1" step=".01" value=".7"><small>Higher removes more of the webbing between near and far surfaces, and opens more holes.</small></label>
 <label class="k"><input type="checkbox" id="wire">Wireframe</label>
-<label class="k"><input type="checkbox" id="freeze">Freeze the billboard, then look behind it</label></section>
+<label class="k" data-for="one"><input type="checkbox" id="freeze">Freeze the billboard, then look behind it</label></section>
 <section><h2>Map</h2>
 <canvas id="map" width="680" height="340" aria-label="Preview of the baked map"></canvas>
 <div class="seg" id="chan"><button data-v="rgb">Colour</button><button data-v="a">Depth</button></div>
 <div class="seg" id="mode"><button data-v="px">Choose width</button><button data-v="pct">Share of model size</button></div>
 <label class="r" id="r-px">Map width<select id="width"><option>128</option><option>256</option><option>512</option><option selected>1024</option><option>2048</option><option>4096</option></select></label>
 <label class="r" id="r-pct" hidden><span>Target file size<output></output></span><input type="range" id="pct" min="1" max="100" step="1" value="10"></label>
-<label class="r">Surfaces kept per ray<select id="layers"><option value="1">1, outermost only</option><option value="2">2</option><option value="3" selected>3</option><option value="4">4</option></select><small>More layers recover surfaces hidden behind others. Each adds another map and another grid to draw.</small></label>
+<div data-for="one"><label class="r">Surfaces kept per ray<select id="layers"><option value="1">1, outermost only</option><option value="2">2</option><option value="3" selected>3</option><option value="4">4</option></select><small>More layers recover surfaces hidden behind others. Each adds another map and another grid to draw.</small></label>
 <div>Rays aim at</div><div class="seg" id="centre"><button data-v="box">Middle of model</button><button data-v="best">Best point found</button></div>
-<label class="r"><span>Raise or lower that point<output></output></span><input type="range" id="aim" min="-.9" max=".9" step=".05" value="0"></label>
+<label class="r"><span>Raise or lower that point<output></output></span><input type="range" id="aim" min="-.9" max=".9" step=".05" value="0"></label></div>
 <button id="save" style="width:100%">Download map</button></section>
 <section><h2>Result</h2>
 <div class="bar"><div><span id="f-n">Model file</span><b id="f-o">–</b></div><i id="b-o"></i></div>

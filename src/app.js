@@ -9,6 +9,7 @@ import { clone } from 'three/addons/utils/SkeletonUtils.js';
 import { Baker } from './bake.js';
 import { encodePNG, decodePNG } from './png.js';
 import * as proxy from './proxy.js';
+import { hasParts, readParts } from './atlas.js';
 import { sample, open } from './models.js';
 
 const $ = id => document.getElementById(id);
@@ -58,7 +59,7 @@ themeWatch.observe(document.documentElement, { attributeFilter: ['data-theme'] }
 
 /** Current model (null when only a map is loaded), its baked map, and view state. */
 let model = null, map = null, baker = null, png = null;
-const state = { view: 'split', cam: 'orbit', chan: 'rgb', mode: 'px', centre: 'best' };
+const state = { view: 'split', cam: 'orbit', chan: 'rgb', mode: 'px', centre: 'best', method: 'parts' };
 let fade = 1, busy = null;
 
 function note(text) { $('note').textContent = text ?? ''; $('note').hidden = !text; }
@@ -127,8 +128,15 @@ async function bake() {
 	if (!model) return;
 	note('Baking the map');
 	await paint();
-	const layers = +$('layers').value, pct = state.mode === 'pct', aim = new THREE.Vector3();
-	if (state.centre === 'best') {
+	const many = state.method === 'parts', layers = many ? 1 : +$('layers').value, pct = state.mode === 'pct', aim = new THREE.Vector3();
+	let division;
+	if (many) {
+		note('Splitting the model into parts');
+		await paint();
+		division = baker.partition(+$('parts').value, +$('facing').value);
+		note(`Baking ${division.parts.length} parts`);
+		await paint();
+	} else if (state.centre === 'best') {
 		if (!model.centres[layers]) {
 			note('Finding the best ray centre');
 			await paint();
@@ -141,8 +149,9 @@ async function bake() {
 	aim.y += +$('aim').value * model.half.y;
 	let w = +$('width').value;
 	const at = async width => {
-		const m = baker.bake(aim, width, layers, width <= 1024 ? 512 : width <= 2048 ? 1024 : 2048);
-		m.meta = { v: 2, layers, rMin: m.rMin, rMax: m.rMax, centre: aim.toArray(), floor: -model.half.y, model: model.name, modelBytes: model.bytes };
+		const m = many ? baker.bakeParts(division, width, -model.half.y) : baker.bake(aim, width, layers, width <= 1024 ? 512 : width <= 2048 ? 1024 : 2048);
+		// Everything needed to draw a many-part map is in its pixels; this only adds the model's name and size.
+		m.meta = { ...(many ? { v: 3 } : { v: 2, layers, rMin: m.rMin, rMax: m.rMax, centre: aim.toArray() }), floor: -model.half.y, model: model.name, modelBytes: model.bytes };
 		m.png = await encodePNG(m.px, m.w, m.h * layers, m.meta);
 		return m;
 	};
@@ -150,7 +159,7 @@ async function bake() {
 	if (!pct) best = await at(w);
 	else {
 		// File size grows roughly with pixel count, so a few corrections land close to the target.
-		const goal = model.bytes * $('pct').value / 100, snap = x => Math.min(4096, Math.max(32, Math.round(x / 8) * 8));
+		const goal = model.bytes * $('pct').value / 100, snap = x => Math.min(4096, Math.max(many ? 128 : 32, Math.round(x / 8) * 8));
 		w = snap(Math.sqrt(goal / layers));
 		for (let i = 0, seen = new Set(); i < 6 && !seen.has(w); i++) {
 			seen.add(w);
@@ -162,7 +171,7 @@ async function bake() {
 			w = snap(w * Math.sqrt(goal * 0.97 / n));
 		}
 	}
-	best.seen = baker.seen(best, aim);
+	best.seen ??= baker.seen(best, aim);
 	show(best);
 }
 
@@ -187,8 +196,10 @@ function show(m) {
 	$('f-r').textContent = !src ? '' : `The map is ${p < 10 ? p.toFixed(1) : num(p)}% of the model's size.` + (has && state.mode === 'pct' && p > +$('pct').value * 1.02 ? ' That is the smallest map this tool makes.' : '');
 	$('seen').textContent = m.seen === undefined ? 'Unknown share' : Math.round(m.seen * 100) + '%';
 	for (const b of $('view').children) b.disabled = !has && b.dataset.v !== 'proxy';
-	for (const id of ['width', 'pct', 'aim', 'layers']) $(id).disabled = !has;
-	for (const b of $('centre').children) b.disabled = !has;
+	for (const id of ['width', 'pct', 'aim', 'layers', 'parts', 'facing']) $(id).disabled = !has;
+	for (const b of [...$('centre').children, ...$('method').children]) b.disabled = !has;
+	// A loaded map decides which kind of proxy it is.
+	if (!has) setSeg('method', m.parts ? 'parts' : 'one');
 	if (!has) setSeg('view', 'proxy');
 }
 
@@ -201,6 +212,8 @@ function preview() {
 		for (let j = 0; j < 3; j++) d.data[i + j] = state.chan === 'a' ? a : px[i + j];
 		d.data[i + 3] = a ? 255 : 0;
 	}
+	// Data pixels are not depth; show them as they are.
+	if (map.parts) d.data.set(px.subarray(0, Math.min(...map.parts.map(p => p.y)) * w * 4));
 	c.width = w;
 	c.height = h;
 	c.style.aspectRatio = `${w} / ${h}`;
@@ -277,7 +290,7 @@ function fly(dt) {
 
 const text = {
 	fade: v => v + ' s', grid: v => `${v} × ${v}`, place: v => Math.round(v * 100) + '%', wrap: v => v + '°',
-	tear: v => +v ? Math.round(v * 100) + '%' : 'Off', pct: v => v + '% of model', aim: v => (v > 0 ? '+' : '') + Math.round(v * 100) + '%',
+	tear: v => +v ? Math.round(v * 100) + '%' : 'Off', pct: v => v + '% of model', parts: v => v, facing: v => +v ? Math.round(v * 100) + '%' : 'Position only', aim: v => (v > 0 ? '+' : '') + Math.round(v * 100) + '%',
 };
 /** Refresh the value shown beside each slider and push it to the shader. */
 function labels() {
@@ -287,6 +300,7 @@ function labels() {
 	const t = +$('tear').value;
 	U.uTear.value = t ? 0.3 * Math.pow(0.02, t) : 1e3;
 	for (const m of proxy.materials) m.wireframe = $('wire').checked;
+	U.uTint.value = $('tint').checked ? 0.8 : 0;
 	orbit.autoRotate = $('spin').checked;
 }
 $('panel').addEventListener('input', labels);
@@ -300,6 +314,7 @@ function setSeg(id, v) {
 		$('h-r').hidden = v === 'orig';
 	}
 	if (id === 'chan') preview();
+	if (id === 'method') for (const e of document.querySelectorAll('[data-for]')) e.hidden = e.dataset.for !== v;
 	if (id === 'mode') { $('r-px').hidden = v !== 'px'; $('r-pct').hidden = v !== 'pct'; }
 	if (id === 'cam') {
 		orbit.enabled = v === 'orbit';
@@ -308,19 +323,19 @@ function setSeg(id, v) {
 		if (v === 'orbit') orbit.target.set(0, 0, 0);
 	}
 }
-for (const id of ['view', 'cam', 'chan', 'mode', 'centre']) {
+for (const id of ['view', 'cam', 'chan', 'mode', 'centre', 'method']) {
 	setSeg(id, state[id]);
 	$(id).addEventListener('click', e => {
 		const v = e.target.dataset.v;
 		if (!v || v === state[id]) return;
 		setSeg(id, v);
-		if (id === 'mode' || id === 'centre') job(bake);
+		if (id === 'mode' || id === 'centre' || id === 'method') job(bake);
 		if (id === 'cam') canvas.focus({ preventScroll: true });
 	});
 }
 $('sample').addEventListener('change', e => { const v = e.target.value; job(async () => { note('Building the sample'); await paint(); await use(await sample(v)); }); });
 $('copies').addEventListener('change', () => map && populate());
-for (const id of ['width', 'pct', 'aim', 'layers']) $(id).addEventListener('change', () => job(bake));
+for (const id of ['width', 'pct', 'aim', 'layers', 'parts', 'facing']) $(id).addEventListener('change', () => job(bake));
 
 /** Open dropped or picked files: a lone PNG is a map, anything else is a model. */
 function take(files) {
@@ -334,13 +349,20 @@ function take(files) {
 			if (!Array.isArray(meta.centre) || meta.centre.length !== 3 || !meta.centre.every(ok)) meta.centre = [0, 0, 0];
 			if (!ok(meta.floor)) meta.floor = -1;
 			if (!ok(meta.modelBytes)) meta.modelBytes = 0;
+			model?.holder.removeFromParent();
+			model = null;
+			if (hasParts(m.px)) {
+				if (m.w !== m.h) throw new Error('A many-part map should be square.');
+				const { parts, floor } = readParts(m.px, m.w, m.h);
+				show({ ...m, layers: 1, parts, meta: { ...meta, centre: [0, 0, 0], floor }, png: bytes });
+				$('sample').value = '';
+				return;
+			}
 			// Layers are stacked, each half as tall as it is wide.
 			const layers = Number.isInteger(meta.layers) ? meta.layers : Math.round(m.h / (m.w / 2));
 			if (!(layers >= 1 && layers <= 8) || m.h % layers) throw new Error('That image is not shaped like a map. Each layer should be twice as wide as it is tall.');
 			m.h /= layers;
 			m.layers = layers;
-			model?.holder.removeFromParent();
-			model = null;
 			show({ ...m, rMin: meta.rMin, rMax: meta.rMax, meta, png: bytes });
 		} else await use(await open(files));
 		$('sample').value = '';
@@ -396,7 +418,7 @@ function lod(h) {
 		lo = Math.min(lo, n);
 		hi = Math.max(hi, n);
 	}
-	$('s-g').textContent = state.view === 'orig' ? 'not drawn' : lo === hi ? `${hi} × ${hi}` + (proxy.materials.length > 1 ? ` × ${proxy.materials.length}` : '') : `${lo} to ${hi} per side`;
+	$('s-g').textContent = state.view === 'orig' ? 'not drawn' : lo === hi ? `${hi} × ${hi}` + (map.parts ? ` over ${map.parts.length} parts` : proxy.materials.length > 1 ? ` × ${proxy.materials.length}` : '') : `${lo} to ${hi} per side`;
 }
 
 /** Draw one version, or both during a fade, into part of the canvas. */
