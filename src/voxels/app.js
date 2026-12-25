@@ -8,7 +8,8 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { LightProbeGenerator } from 'three/addons/lights/LightProbeGenerator.js';
 import { sample, open } from '../models.js';
 import { extract } from './extract.js';
-import { Voxels, SplatRenderer, look } from './splats.js';
+import { Voxels, SplatRenderer, drawCubes, reflect, look } from './splats.js';
+import { NUDGE, MATERIAL, VARY } from './octree.js';
 
 const $ = id => document.getElementById(id), canvas = $('c'), stage = $('stage');
 const num = n => Math.round(n).toLocaleString('en-US');
@@ -25,6 +26,7 @@ const splats = new SplatRenderer(renderer), room = new RoomEnvironment(), ENV = 
 const scene = new THREE.Scene(), original = new THREE.Group(), sun = new THREE.DirectionalLight(0xffffff, 1.6);
 scene.environment = new THREE.PMREMGenerator(renderer).fromScene(room, 0.04).texture;
 scene.environmentIntensity = ENV;
+reflect(scene.environment);
 sun.position.set(3, 5, 4);
 scene.add(sun, original);
 look.uSun.value.copy(sun.position).normalize();
@@ -63,7 +65,7 @@ themeWatch.observe(document.documentElement, { attributeFilter: ['data-theme'] }
 
 const state = { view: 'splats' };
 /** The source model (null for an opened voxel file) and the packed result. */
-let model = null, pack = null, voxels = null;
+let model = null, pack = null, voxels = null, sharp = null;
 /** Bytes that have "arrived", and whether the pretend download is running. */
 let got = 0, playing = true, queued = null, busy = null;
 
@@ -134,21 +136,26 @@ async function build() {
 	note('Scanning and packing');
 	await paint();
 	model.mesh ??= extract(model.holder);
-	show(await work({ mesh: model.mesh, depth: +$('depth').value, step: +$('step').value }));
+	const flags = ($('x-nudge').checked ? NUDGE : 0) | ($('x-mat').checked ? MATERIAL : 0) | ($('x-vary').checked ? VARY : 0);
+	show(await work({ mesh: model.mesh, options: { depth: +$('depth').value, step: +$('step').value, flags, loose: +$('loose').value } }));
 }
 
 /** Put a packed model on screen and start its download over. */
 function show(result) {
 	pack = result;
 	voxels?.dispose();
-	voxels = new Voxels(result.tree.levels);
-	const last = result.tree.levels.at(-1);
-	let low = Infinity;
-	for (let i = 0; i < last.n; i++) low = Math.min(low, last.cells[i * 4 + 1]);
-	floorY = model?.floor ?? low / last.size * 2 - 1;
+	sharp?.dispose();
+	const pbr = !!(result.flags & MATERIAL), last = result.plain.at(-1);
+	voxels = new Voxels(result.plain, pbr);
+	sharp = result.sharp && new Voxels(result.sharp, pbr);
+	let low = 1;
+	for (let i = 0; i < last.n; i++) low = Math.min(low, last.cells[i * 4 + 1] / last.size);
+	floorY = model?.floor ?? low * 2 - 1;
 	floor.position.y = floorY;
 	for (const b of $('view').children) b.disabled = !model && b.dataset.v === 'original';
-	for (const id of ['depth', 'step']) $(id).disabled = !model;
+	for (const id of ['depth', 'step', 'loose', 'x-nudge', 'x-mat', 'x-vary']) $(id).disabled = !model;
+	const { flags } = result;
+	if (!model) { $('x-nudge').checked = flags & NUDGE; $('x-mat').checked = flags & MATERIAL; $('x-vary').checked = flags & VARY; labels(); }
 	if (!model && state.view === 'original') setView('splats');
 	chart();
 	$('f-o').textContent = size(model?.bytes ?? result.file.length);
@@ -156,26 +163,34 @@ function show(result) {
 	const top = Math.max(model?.bytes ?? 0, result.file.length);
 	$('b-o').style.width = (model?.bytes ?? result.file.length) / top * 100 + '%';
 	$('b-p').style.width = result.file.length / top * 100 + '%';
-	const { hidden, scanMs, packMs, unpackMs } = result.info;
+	const { hidden, scanMs, packMs, unpackMs, fillMs, perLevel, scanned } = result.info, spent = perLevel?.at(-1);
+	$('c-nudge').textContent = spent && flags & NUDGE ? size(spent[3]) : '';
+	$('c-mat').textContent = spent && flags & MATERIAL ? size(spent[2]) : '';
+	$('c-vary').textContent = spent && flags & VARY ? `${num(result.stored)} of ${num(scanned)} voxels` : '';
 	$('b-o').parentElement.hidden = !model;
-	$('times').textContent = (scanMs ? `Scanned in ${(scanMs / 1000).toFixed(1)} s, packed in ${(packMs / 1000).toFixed(1)} s, unpacked in ` : 'Unpacked in ') + `${(unpackMs / 1000).toFixed(1)} s.` + (hidden ? ` ${num(hidden)} voxels hidden inside the model were left out.` : '');
+	$('times').textContent = (scanMs ? `Scanned in ${(scanMs / 1000).toFixed(1)} s, packed in ${(packMs / 1000).toFixed(1)} s, unpacked in ` : 'Unpacked in ') + `${((unpackMs + fillMs) / 1000).toFixed(1)} s.` + (hidden ? ` ${num(hidden)} voxels hidden inside the model were left out.` : '');
 	got = 0;
 	play(true);
 }
 
 /** A bar per level: how many bytes it adds, split into shape and colour. */
 function chart() {
-	const { tree, info, file } = pack, ends = tree.levels.map(l => l.at.at(-1));
-	$('levels').replaceChildren(...tree.levels.map((l, i) => {
+	const { info, file, flags } = pack, ends = [...pack.ends], rows = pack.plain.map((l, i) => ({ name: l.size, n: pack.counts[i] }));
+	// Nudges come after all the levels.
+	if (flags & NUDGE) { ends.push(file.length); rows.push({ name: 'Nudge' }); }
+	pack.stages = ends;
+	$('levels').replaceChildren(...rows.map((l, i) => {
 		const row = document.createElement('div'), name = document.createElement('span'), bar = document.createElement('i'), val = document.createElement('b'), add = ends[i] - (ends[i - 1] ?? 0);
-		name.textContent = l.size;
+		name.textContent = l.name;
 		val.textContent = size(ends[i]);
 		bar.style.width = Math.max(0.5, add / file.length * 100) + '%';
-		if (info.perLevel) {
-			const [s, c] = info.perLevel[i].map((v, k) => v - (info.perLevel[i - 1]?.[k] ?? 0)), p = document.createElement('u');
-			p.style.width = s / (s + c || 1) * 100 + '%';
-			bar.append(p);
-			row.title = `${num(l.n)} voxels. This level adds ${size(s)} of shape and ${size(c)} of colour.`;
+		if (!l.n) bar.className = 'nudge';
+		else if (info.perLevel) {
+			const [s, c, m] = info.perLevel[i].map((v, k) => v - (info.perLevel[i - 1]?.[k] ?? 0)), p = document.createElement('u'), q = document.createElement('s');
+			p.style.width = s / (s + c + m || 1) * 100 + '%';
+			q.style.width = m / (s + c + m || 1) * 100 + '%';
+			bar.append(p, q);
+			row.title = `${num(l.n)} voxels. This level adds ${size(s)} of shape, ${size(c)} of colour${m ? ` and ${size(m)} of material` : ''}.`;
 		}
 		const track = document.createElement('div');
 		track.append(bar);
@@ -192,22 +207,20 @@ function chart() {
  * @param {number} finest level to stop at, however much has arrived
  */
 function arrived(finest) {
-	const { levels } = pack.tree;
+	const { plain, ends } = pack, whole = level => [{ level, from: 0, to: plain[level].n }];
 	let l = 0;
-	while (l < levels.length && levels[l].at.at(-1) <= got) l++;
-	if (l > finest) return [{ level: finest, from: 0, to: levels[finest].n }];
-	if (l === levels.length) return [{ level: l - 1, from: 0, to: levels[l - 1].n }];
-	const { at, from } = levels[l];
+	while (l < ends.length && ends[l] <= got) l++;
+	if (l > finest || l === ends.length) return whole(Math.min(finest, ends.length - 1));
+	if (!l) return [];
+	const { at, from } = plain[l - 1].next;
 	let lo = 0, hi = at.length;
 	while (lo < hi) { const m = lo + hi >> 1; if (at[m] <= got) lo = m + 1; else hi = m; }
-	const parts = [{ level: l, from: 0, to: from[lo] }];
-	if (l) parts.push({ level: l - 1, from: lo, to: levels[l - 1].n });
-	return parts;
+	return [{ level: l, from: 0, to: from[lo] }, { level: l - 1, from: lo, to: plain[l - 1].n }];
 }
 
 /** The finest level whose voxels are still about a pixel wide on screen. */
 function worthwhile(h) {
-	const { levels } = pack.tree;
+	const levels = pack.plain;
 	if (!$('fit').checked) return levels.length - 1;
 	const px = 2 / Math.max(0.05, camera.position.length() - 0.8) * h / (2 * Math.tan(camera.fov * Math.PI / 360));
 	const i = levels.findIndex(l => px / l.size < 1.1);
@@ -226,7 +239,7 @@ const speed = () => 1000 * 10 ** +$('speed').value;
 
 const text = {
 	speed: () => size(speed()) + ' per second', step: v => v < 6 ? 'Fine' : v < 14 ? 'Medium' : 'Coarse',
-	radius: v => Math.round(v * 100) + '%', soft: v => Math.round(v * 100) + '%',
+	loose: v => v + ' of a voxel', radius: v => Math.round(v * 100) + '%', soft: v => Math.round(v * 100) + '%',
 };
 function labels() {
 	for (const [id, f] of Object.entries(text)) $(id).closest('label').querySelector('output').textContent = f(+$(id).value);
@@ -234,6 +247,8 @@ function labels() {
 	look.uSoft.value = +$('soft').value;
 	look.uAlbedo.value = $('flat').checked ? 1 : 0;
 	orbit.autoRotate = $('spin').checked;
+	$('r-loose').hidden = !$('x-vary').checked;
+	$('r-nudge').hidden = !$('x-nudge').checked;
 }
 $('panel').addEventListener('input', labels);
 function setView(v) {
@@ -247,7 +262,7 @@ $('play').addEventListener('click', () => {
 	play(!playing);
 });
 $('at').addEventListener('input', () => { if (pack) { got = ($('at').value / 1000) ** 3 * pack.file.length; if ($('at').value > 999) got = pack.file.length; play(false); } });
-for (const id of ['depth', 'step']) $(id).addEventListener('change', () => job(build));
+for (const id of ['depth', 'step', 'loose', 'x-nudge', 'x-mat', 'x-vary']) $(id).addEventListener('change', () => job(build));
 $('sample').addEventListener('change', e => { const v = e.target.value; job(async () => { note('Building the sample'); await paint(); await use(await sample(v)); }); });
 
 /** Open files: a .vxl is a packed model, anything else is a model to pack. */
@@ -313,7 +328,7 @@ function frame(now) {
 	camera.updateMatrixWorld();
 	renderer.clear();
 	original.visible = state.view === 'original';
-	let count = 0, l = 0;
+	let count = 0, l = 0, shown = null;
 	if (pack && voxels) {
 		if (playing) {
 			got = Math.min(pack.file.length, got + speed() * dt);
@@ -321,16 +336,18 @@ function frame(now) {
 			scrub();
 		}
 		l = worthwhile(h * dpr);
-		const parts = arrived(l);
-		count = voxels.choose(parts);
+		// Nudges come last, so the surface settles once they are all in.
+		shown = sharp && got >= pack.file.length && $('nudge').checked ? sharp : voxels;
+		const parts = shown === sharp ? [{ level: l, from: 0, to: pack.sharp[l].n }] : arrived(l);
+		count = shown.choose(parts);
 		$('got').textContent = `${size(got)} of ${size(pack.file.length)}`;
-		const lv = pack.tree.levels, sizes = parts.filter(p => p.to > p.from).map(p => lv[p.level].size).sort((a, b) => a - b);
-		$('s-l').textContent = state.view === 'original' ? 'full model' : `${[...new Set(sizes)].join(' to ')} per side`;
-		[...$('levels').children].forEach((r, i) => { r.className = lv[i].at.at(-1) <= got ? 'in' : ''; });
+		const lv = pack.plain, sizes = parts.filter(p => p.to > p.from).map(p => lv[p.level].size).sort((a, b) => a - b);
+		$('s-l').textContent = state.view === 'original' ? 'full model' : `${[...new Set([sizes[0], sizes.at(-1)])].join(' to ')} per side`;
+		[...$('levels').children].forEach((r, i) => { r.className = pack.stages[i] <= got ? 'in' : ''; });
 	}
 	renderer.render(scene, camera);
-	if (count && state.view === 'splats') splats.draw(voxels, camera, { x: 0, w: Math.floor(w * dpr), h: Math.floor(h * dpr) }, dpr >= 1.5 ? 1 : +$('fine').checked + 1);
-	if (count && state.view === 'cubes') renderer.render(voxels.boxes, camera);
+	if (count && state.view === 'splats') splats.draw(shown, camera, { x: 0, w: Math.floor(w * dpr), h: Math.floor(h * dpr) }, dpr >= 1.5 ? 1 : +$('fine').checked + 1);
+	if (count && state.view === 'cubes') drawCubes(renderer, shown, camera);
 	frames++;
 	if (now - since > 400) {
 		$('s-fps').textContent = num(frames * 1000 / (now - since));

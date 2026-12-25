@@ -50,10 +50,12 @@ section{margin-bottom:22px}
 .k{display:flex;gap:10px;align-items:center;min-height:32px;cursor:pointer}
 .r small{color:var(--dim);font-size:13px;display:block}
 #levels{margin-bottom:10px;font-variant-numeric:tabular-nums}
-#levels>div{display:grid;grid-template-columns:34px minmax(0,1fr) 66px;gap:10px;align-items:center;min-height:24px;opacity:.4}
+#levels>div{display:grid;grid-template-columns:44px minmax(0,1fr) 66px;gap:10px;align-items:center;min-height:24px;opacity:.4}
 #levels>.in{opacity:1}#levels b{text-align:right}
 #levels i{display:flex;height:12px;background:var(--red)}#levels u{background:var(--ink)}
 .bar{margin-bottom:8px}.bar div{display:flex;justify-content:space-between}.bar b{font-variant-numeric:tabular-nums}.bar i{display:block;height:12px;background:var(--ink);min-width:2px}.bar.m i{background:var(--red)}
+h3{font-size:14px;margin:14px 0 2px}.x span{flex:1}.x b{font-variant-numeric:tabular-nums}.after{margin-top:6px}
+#levels s,#levels .nudge,.key.m{background:var(--dim)!important}
 .key{display:inline-block;width:11px;height:11px;background:var(--ink)}.key.c{background:var(--red)}
 @media(max-width:680px){#panel{border:0;border-top:3px solid var(--ink)}}
 </style>
@@ -68,10 +70,16 @@ section{margin-bottom:22px}
 <label class="k"><input type="checkbox" id="spin" checked>Turntable</label></section>
 <section><h2>Bytes needed for each detail level</h2>
 <div id="levels"></div>
-<p><i class="key"></i> Shape &nbsp; <i class="key c"></i> Colour. Rows show voxels per side and the running total.</p></section>
+<p><i class="key"></i> Shape &nbsp; <i class="key c"></i> Colour &nbsp; <i class="key m"></i> Extras. Rows show voxels per side and the running total.</p></section>
 <section><h2>Packing</h2>
 <label class="r">Finest detail<select id="depth"><option value="6">64 per side</option><option value="7">128 per side</option><option value="8" selected>256 per side</option><option value="9">512 per side</option></select></label>
 <label class="r"><span>Colour steps<output></output></span><input type="range" id="step" min="3" max="24" step="1" value="10"><small>Coarser steps make a smaller file with less exact colours.</small></label>
+<h3>Extras</h3>
+<label class="k x"><input type="checkbox" id="x-vary"><span>Variable detail</span><b id="c-vary"></b></label>
+<label class="r" id="r-loose"><span>Skip detail under<output></output></span><input type="range" id="loose" min=".1" max="1" step=".05" value=".3"></label>
+<label class="k x"><input type="checkbox" id="x-nudge"><span>Surface nudge</span><b id="c-nudge"></b></label>
+<label class="k x"><input type="checkbox" id="x-mat"><span>Metal and roughness</span><b id="c-mat"></b></label>
+<p class="after">Each one changes the file. The numbers show what it adds or keeps.</p>
 <div class="bar"><div><span id="f-n">Model file</span><b id="f-o">–</b></div><i id="b-o"></i></div>
 <div class="bar m"><div><span>Voxel file</span><b id="f-p">–</b></div><i id="b-p"></i></div>
 <p id="times"></p>
@@ -79,6 +87,7 @@ section{margin-bottom:22px}
 <section><h2>Splats</h2>
 <label class="r"><span>Size<output></output></span><input type="range" id="radius" min=".5" max="1.6" step=".05" value="1"></label>
 <label class="r"><span>Softness<output></output></span><input type="range" id="soft" min=".3" max="1.5" step=".05" value="1"></label>
+<label class="k" id="r-nudge"><input type="checkbox" id="nudge" checked>Use the stored nudge</label>
 <label class="k"><input type="checkbox" id="fine" checked>Smooth outline</label>
 <label class="k"><input type="checkbox" id="fit" checked>Skip detail smaller than a pixel</label>
 <label class="k"><input type="checkbox" id="flat">Colour only, no lighting</label></section>

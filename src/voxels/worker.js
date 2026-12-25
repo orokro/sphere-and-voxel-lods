@@ -2,25 +2,28 @@
  * @file worker.js
  * Scans, packs and unpacks off the main thread, so the page keeps moving.
  */
-import { scan, surface } from './scan.js';
-import { encode, decode } from './octree.js';
+import { scan } from './scan.js';
+import { encode, decode, NUDGE } from './octree.js';
+import { rebuild } from './fit.js';
 
 /**
- * @param {{mesh?:object, depth?:number, step?:number, file?:Uint8Array}} job
+ * @param {{mesh?:object, options?:object, file?:Uint8Array}} job
  *   either a model to pack or a file to open
  */
-export function run({ mesh, depth, step, file }) {
+export function run({ mesh, options, file }) {
 	const now = () => performance.now();
 	let info = {};
 	if (mesh) {
-		const t = now(), voxels = scan(mesh, depth), t1 = now(), e = encode(voxels, depth, step);
+		const t = now(), voxels = scan(mesh, options.depth), t1 = now(), e = encode(voxels, options);
 		file = e.bytes;
-		info = { perLevel: e.perLevel, hidden: voxels.hidden, scanMs: t1 - t, packMs: now() - t1 };
+		info = { perLevel: e.perLevel, hidden: voxels.hidden, scanned: voxels.keys.length, scanMs: t1 - t, packMs: now() - t1 };
 	}
 	const t = now(), tree = decode(file);
 	info.unpackMs = now() - t;
-	for (const l of tree.levels) Object.assign(l, surface(l));
-	return { file, tree, info };
+	const ends = tree.levels.map(l => l.at.at(-1)), stored = tree.levels.reduce((s, l) => s + l.stop.reduce((a, b) => a + b, 0), 0), counts = tree.levels.map(l => l.n);
+	const t2 = now(), plain = rebuild(tree.levels, false), sharp = tree.flags & NUDGE ? rebuild(tree.levels, true) : null;
+	info.fillMs = now() - t2;
+	return { file, info, flags: tree.flags, ends, stored, counts, plain, sharp };
 }
 
 // Also imported directly, where a page can't start workers.

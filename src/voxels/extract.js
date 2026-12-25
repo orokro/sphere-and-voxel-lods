@@ -44,9 +44,15 @@ export function extract(root) {
 			if (!ids.has(m)) {
 				c.copy(m.color ?? new THREE.Color(1, 1, 1)).convertLinearToSRGB();
 				const tex = m.map?.image ? read(m.map) : null;
-				ids.set(m, mats.push({ rgb: c.toArray(), tex, cut: m.transparent ? 0.35 : m.alphaTest || 0 }) - 1);
+				const pbr = m.isMeshStandardMaterial;
+				ids.set(m, mats.push({
+					rgb: c.toArray(), tex, cut: m.transparent ? 0.35 : m.alphaTest || 0,
+					// Older materials have no metalness; call them a dull plastic.
+					metal: pbr ? m.metalness : 0, rough: pbr ? m.roughness : 0.7,
+					metalTex: m.metalnessMap?.image ? read(m.metalnessMap) : null, roughTex: m.roughnessMap?.image ? read(m.roughnessMap) : null,
+				}) - 1);
 			}
-			const map = m.map, U = map ? g.attributes[map.channel ? 'uv' + map.channel : 'uv'] : null, K = m.vertexColors ? g.attributes.color : null;
+			const map = m.map ?? m.roughnessMap ?? m.metalnessMap, U = map ? g.attributes[map.channel ? 'uv' + map.channel : 'uv'] : null, K = m.vertexColors ? g.attributes.color : null;
 			if (map) map.updateMatrix();
 			if (K) coloured = true;
 			for (let i = gr.start; i + 2 < Math.min(count, gr.start + gr.count); i += 3) {
